@@ -752,6 +752,10 @@ def validate_output(episodes: list[Episode]) -> None:
 
 
 def main() -> None:
+    # GitHub Actions captures stdout in blocks, which hid progress until the
+    # job was cancelled. Line buffering makes each episode visible in the log.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     check_cover()
     episodes = load_episodes()
     if not episodes:
