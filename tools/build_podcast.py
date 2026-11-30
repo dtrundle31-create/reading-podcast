@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import html
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -36,6 +38,11 @@ ARTICLE_VOICE = "en-US-AvaMultilingualNeural"
 EARNINGS_VOICE = "en-US-AndrewMultilingualNeural"
 # Stay under the speech service's per-request byte limit and split on sentences.
 MAX_CHUNK_CHARS = 2400
+# The library receive timeout does not stop a socket the service leaves open.
+# Cancel the attempt itself, and kill the process if that cancellation does not
+# return. Run 46455366845 sat 9-64 minutes on a single "No audio was received".
+CHUNK_ATTEMPT_TIMEOUT_SECONDS = 75
+CHUNK_TIMEOUT_SECONDS = 90
 TITLE = "Dan's Reading List"
 DESCRIPTION = (
     "Spoken summaries and readings of articles from Dan's reading list."
@@ -90,6 +97,10 @@ class Episode:
 def fail(message: str) -> None:
     print(f"error: {message}", file=sys.stderr)
     raise SystemExit(1)
+
+
+class SynthesisError(RuntimeError):
+    """One episode could not be synthesized. Other episodes can still be published."""
 
 
 def xml_text(value: str) -> str:
@@ -357,19 +368,110 @@ def split_in_half(text: str) -> tuple[str, str] | None:
     return left, right
 
 
+def configure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
+
+
+def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            return
+
+
+def speak_chunk_process(text: str, dest: Path, voice: str) -> None:
+    """Speak one chunk in a child process so a hung socket can be killed.
+
+    asyncio cancellation is not enough on its own: a websocket read that never
+    returns also never notices that it was cancelled. The child applies
+    ``asyncio.wait_for`` and this parent kills the process group at
+    ``CHUNK_TIMEOUT_SECONDS`` if the child is still alive.
+    """
+    command = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--speak-chunk",
+        str(dest),
+        voice,
+    ]
+    proc = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        _stdout, stderr = proc.communicate(
+            text.encode("utf-8"),
+            timeout=CHUNK_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        _kill_process_group(proc)
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        dest.unlink(missing_ok=True)
+        raise TimeoutError(f"no audio within {CHUNK_TIMEOUT_SECONDS}s") from exc
+    if proc.returncode != 0:
+        dest.unlink(missing_ok=True)
+        detail = (stderr or b"").decode("utf-8", "replace").strip()
+        last = detail.splitlines()[-1] if detail else f"speech process exited {proc.returncode}"
+        raise RuntimeError(last)
+    if not audio_ok(dest):
+        dest.unlink(missing_ok=True)
+        raise RuntimeError("synthesized file is not a playable MP3")
+
+
+def speak_chunk_cli(dest: str, voice: str) -> None:
+    configure_stdio()
+    text = sys.stdin.buffer.read().decode("utf-8")
+    dest_path = Path(dest)
+
+    async def run() -> None:
+        communicate = edge_tts.Communicate(
+            text,
+            voice,
+            connect_timeout=20,
+            receive_timeout=60,
+        )
+        try:
+            await asyncio.wait_for(
+                communicate.save(str(dest_path)),
+                timeout=CHUNK_ATTEMPT_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError as exc:
+            dest_path.unlink(missing_ok=True)
+            raise TimeoutError(
+                f"no audio within {CHUNK_ATTEMPT_TIMEOUT_SECONDS}s"
+            ) from exc
+
+    try:
+        asyncio.run(run())
+    except Exception as exc:
+        dest_path.unlink(missing_ok=True)
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
 async def synthesize_chunk(text: str, dest: Path, voice: str, depth: int = 0) -> None:
     last_error: Exception | None = None
     for attempt in range(1, SPEECH_ATTEMPTS + 1):
         try:
-            communicate = edge_tts.Communicate(
-                text,
-                voice,
-                connect_timeout=20,
-                receive_timeout=120,
-            )
-            await communicate.save(str(dest))
-            if not audio_ok(dest):
-                raise RuntimeError("synthesized file is not a playable MP3")
+            speak_chunk_process(text, dest, voice)
             return
         except Exception as exc:
             last_error = exc
@@ -384,7 +486,7 @@ async def synthesize_chunk(text: str, dest: Path, voice: str, depth: int = 0) ->
             await asyncio.sleep(wait)
     halves = split_in_half(text) if depth < MAX_SPLIT_DEPTH else None
     if halves is None:
-        fail(f"text-to-speech failed for a chunk: {last_error}")
+        raise SynthesisError(f"text-to-speech failed for a chunk: {last_error}")
     print(
         f"  no audio after {SPEECH_ATTEMPTS} attempts; splitting into two shorter parts",
         file=sys.stderr,
@@ -403,7 +505,7 @@ async def synthesize_chunk(text: str, dest: Path, voice: str, depth: int = 0) ->
 def concat_mp3(parts: list[Path], dest: Path) -> None:
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
-        fail("ffmpeg is required to join a long narration into one MP3")
+        raise SynthesisError("ffmpeg is required to join a long narration into one MP3")
     dest.parent.mkdir(parents=True, exist_ok=True)
     list_path = dest.with_name(f".{dest.stem}.concat.txt")
     tmp_out = dest.with_name(f".{dest.stem}.tmp.mp3")
@@ -440,9 +542,11 @@ def concat_mp3(parts: list[Path], dest: Path) -> None:
                 check=True,
             )
         except subprocess.CalledProcessError as exc:
-            fail(f"ffmpeg could not join audio for {dest.name} (exit {exc.returncode})")
+            raise SynthesisError(
+                f"ffmpeg could not join audio for {dest.name} (exit {exc.returncode})"
+            ) from exc
         if not audio_ok(tmp_out):
-            fail(f"joined audio for {dest.name} is not a playable MP3")
+            raise SynthesisError(f"joined audio for {dest.name} is not a playable MP3")
         os.replace(tmp_out, dest)
     finally:
         list_path.unlink(missing_ok=True)
@@ -452,7 +556,7 @@ def concat_mp3(parts: list[Path], dest: Path) -> None:
 async def synthesize_episode(episode: Episode) -> None:
     chunks = chunk_text(episode.body)
     if not chunks:
-        fail(f"{episode.script_path.name}: narration is empty")
+        raise SynthesisError(f"{episode.script_path.name}: narration is empty")
     label = "chunk" if len(chunks) == 1 else "chunks"
     print(
         f"synthesize {episode.audio_path.name} "
@@ -476,19 +580,62 @@ async def synthesize_episode(episode: Episode) -> None:
             concat_mp3(parts, episode.audio_path)
 
 
-async def ensure_audio(episodes: list[Episode]) -> None:
-    """Synthesize only scripts that do not already have a usable MP3.
+def pending_episodes(episodes: list[Episode], skip: set[str] | None = None) -> list[Episode]:
+    """Scripts with no playable MP3, oldest first."""
+    skipped = skip or set()
+    pending = [
+        episode
+        for episode in episodes
+        if episode.episode_id not in skipped and not audio_ok(episode.audio_path)
+    ]
+    pending.sort(key=lambda episode: (episode.published, episode.episode_id))
+    return pending
+
+
+def synthesize_missing(
+    episodes: list[Episode],
+    *,
+    max_new: int,
+    skip: set[str],
+) -> tuple[list[Episode], tuple[Episode, SynthesisError] | None]:
+    """Synthesize scripts that do not already have a usable MP3.
 
     A present, playable episode file is kept as-is, whatever voice the script
     would use if it were recorded again. Delete that MP3 to re-record.
+    Oldest missing episodes go first. ``max_new`` of 0 means no limit.
     """
     EPISODES_DIR.mkdir(parents=True, exist_ok=True)
-    # Oldest first so a failure leaves newer scripts still waiting, in order.
-    for episode in sorted(episodes, key=lambda item: (item.published, item.episode_id)):
-        if audio_ok(episode.audio_path):
-            print(f"keep {episode.audio_path.relative_to(ROOT)}")
-            continue
-        await synthesize_episode(episode)
+    targets = pending_episodes(episodes, skip)
+    limit = len(targets) if max_new == 0 else max_new
+    synthesized: list[Episode] = []
+    for episode in targets:
+        if len(synthesized) >= limit:
+            break
+        try:
+            asyncio.run(synthesize_episode(episode))
+        except SynthesisError as exc:
+            episode.audio_path.unlink(missing_ok=True)
+            return synthesized, (episode, exc)
+        if not audio_ok(episode.audio_path):
+            episode.audio_path.unlink(missing_ok=True)
+            return synthesized, (
+                episode,
+                SynthesisError("synthesized file is not a playable MP3"),
+            )
+        synthesized.append(episode)
+    return synthesized, None
+
+
+def publish_feed(episodes: list[Episode]) -> list[Episode]:
+    """Write feed.xml and index.html for every script that already has audio."""
+    remove_orphan_audio(episodes)
+    ready = [episode for episode in episodes if audio_ok(episode.audio_path)]
+    if not ready:
+        fail("no episode audio to publish")
+    annotate_audio(ready)
+    write_outputs(ready)
+    validate_output(ready)
+    return pending_episodes(episodes)
 
 
 def remove_orphan_audio(episodes: list[Episode]) -> None:
@@ -751,21 +898,99 @@ def validate_output(episodes: list[Episode]) -> None:
     print("validated feed.xml, index.html, cover.png, and episode audio")
 
 
-def main() -> None:
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--max-new",
+        type=int,
+        default=0,
+        help="Synthesize at most this many missing episodes. 0 means every missing episode.",
+    )
+    parser.add_argument(
+        "--skip",
+        default="",
+        help="Comma-separated episode ids to leave for a later run.",
+    )
+    parser.add_argument(
+        "--feed-only",
+        action="store_true",
+        help="Rebuild feed.xml and index.html from episode audio already on disk.",
+    )
+    parser.add_argument(
+        "--count-pending",
+        action="store_true",
+        help="Print how many scripts lack a playable MP3 and exit.",
+    )
+    return parser.parse_args(argv)
+
+
+def _result_line(kind: str, episode_id: str = "", detail: str = "") -> None:
+    parts = ["RESULT", kind]
+    if episode_id:
+        parts.append(episode_id)
+    if detail:
+        parts.append(detail)
+    print(" ".join(parts))
+
+
+def main(argv: list[str] | None = None) -> None:
     # GitHub Actions captures stdout in blocks, which hid progress until the
     # job was cancelled. Line buffering makes each episode visible in the log.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(line_buffering=True)
+    configure_stdio()
+    args = parse_args(sys.argv[1:] if argv is None else argv)
     check_cover()
     episodes = load_episodes()
     if not episodes:
         fail("no narration scripts found in scripts/")
-    asyncio.run(ensure_audio(episodes))
-    remove_orphan_audio(episodes)
-    annotate_audio(episodes)
-    write_outputs(episodes)
-    validate_output(episodes)
+    if args.count_pending:
+        print(len(pending_episodes(episodes)))
+        return
+    if args.feed_only:
+        pending = publish_feed(episodes)
+        print(f"pending {len(pending)}")
+        return
+    if args.max_new < 0:
+        fail("--max-new must be zero or greater")
+    skip = {part.strip() for part in args.skip.split(",") if part.strip()}
+    if args.max_new == 0:
+        for episode in episodes:
+            if audio_ok(episode.audio_path):
+                print(f"keep {episode.audio_path.relative_to(ROOT)}")
+    synthesized, failed = synthesize_missing(episodes, max_new=args.max_new, skip=skip)
+    if failed is not None:
+        episode, exc = failed
+        message = " ".join(str(exc).split())
+        if args.max_new == 0:
+            fail(f"{episode.episode_id}: {message}")
+        print(f"error: {episode.episode_id}: {message}", file=sys.stderr)
+        if synthesized:
+            publish_feed(episodes)
+            for done in synthesized:
+                _result_line(
+                    "synthesized",
+                    done.episode_id,
+                    format_duration(done.duration),
+                )
+        _result_line("failed", episode.episode_id, message)
+        return
+    if args.max_new > 0 and not synthesized:
+        _result_line("idle")
+        return
+    publish_feed(episodes)
+    if args.max_new > 0:
+        for done in synthesized:
+            _result_line("synthesized", done.episode_id, format_duration(done.duration))
+        return
+    pending = pending_episodes(episodes)
+    if pending:
+        ids = ", ".join(episode.episode_id for episode in pending)
+        fail(f"audio still missing for: {ids}")
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "--speak-chunk":
+        if len(sys.argv) != 4:
+            fail("--speak-chunk expects the destination path and voice")
+        speak_chunk_cli(sys.argv[2], sys.argv[3])
+    else:
+        main()

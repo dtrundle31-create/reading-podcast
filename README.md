@@ -48,13 +48,15 @@ These defaults apply only when an episode is synthesized. The build speaks a scr
 
 ## What the pipeline does
 
-The workflow [Build podcast](.github/workflows/build-podcast.yml) runs when a push to `main` changes `scripts/` or `tools/build_podcast.py`, and when someone starts it by hand from the Actions tab (`workflow_dispatch`).
+The workflow [Build podcast](.github/workflows/build-podcast.yml) runs when a push to `main` changes `scripts/`, `tools/build_podcast.py`, or the workflow file, when someone starts it by hand from the Actions tab (`workflow_dispatch`), and every 30 minutes. The scheduled run does no synthesis when every script already has a usable MP3.
 
-For every script that does not already have a usable MP3, it synthesizes speech with [edge-tts](https://github.com/rany2/edge-tts). The voice is the script's `voice` field when that is set; otherwise an earnings brief uses `en-US-AndrewMultilingualNeural` and any other script uses `en-US-AvaMultilingualNeural` (see [Voices](#voices)). That service needs no API key. Scripts longer than about 2,400 characters are split on sentence boundaries, spoken in chunks, and joined with ffmpeg into one MP3 under `episodes/`. Existing MP3s are not synthesized again.
+For every script that does not already have a usable MP3, it synthesizes speech with [edge-tts](https://github.com/rany2/edge-tts). The voice is the script's `voice` field when that is set; otherwise an earnings brief uses `en-US-AndrewMultilingualNeural` and any other script uses `en-US-AvaMultilingualNeural` (see [Voices](#voices)). That service needs no API key. Scripts longer than about 2,400 characters are split on sentence boundaries, spoken in chunks, and joined with ffmpeg into one MP3 under `episodes/`. Each chunk attempt is cancelled after 75 seconds and the speech process is killed after 90 seconds, so a hung request falls through to the existing retry and, if it still produces no audio, the split into shorter parts. Existing MP3s are not synthesized again.
 
-It then rewrites `feed.xml` (RSS 2.0 with iTunes tags) and `index.html`, and commits those files plus any new audio back to `main`. Existing episode files are left as they are. To re-record an episode, delete its MP3 and run the workflow again (push a script change, or use **Run workflow**). Removing a script drops that episode from the feed and deletes its MP3 on the next run.
+A run publishes at most 4 new episodes. After each finished episode it commits that MP3 plus the updated `feed.xml` and `index.html` and pushes to `main`, using `git pull --rebase` first so a concurrent publish is kept. If scripts are still missing audio and this run published at least one episode, it starts another run with `workflow_dispatch`. Pushes made with the workflow token do not start the push trigger. When dispatch is refused, the 30-minute schedule continues the backlog.
 
-The bot commit does not start another run: it uses the workflow `GITHUB_TOKEN` (which does not trigger workflows), it does not touch `scripts/` or `tools/build_podcast.py`, and the message contains `[skip ci]`.
+Existing episode files are left as they are. To re-record an episode, delete its MP3 and run the workflow again (push a script change, or use **Run workflow**). Removing a script drops that episode from the feed and deletes its MP3 on the next run.
+
+The bot commit does not start a push run: it uses the workflow `GITHUB_TOKEN` (which does not trigger `push` workflows), it does not touch `scripts/` or `tools/build_podcast.py`, and the message contains `[skip ci]`.
 
 Artwork is `cover.png` (2000×2000). Replace that file if you want different cover art. It must stay a square PNG between 1400 and 3000 pixels on a side.
 

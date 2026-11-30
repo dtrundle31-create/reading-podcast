@@ -1,12 +1,16 @@
 # Builds MP3 episodes and feed.xml from scripts/ and commits them to main.
 #
 # Loop protection, in order:
-# 1. This workflow runs on pushes to main only when files under scripts/ change
-#    or tools/build_podcast.py changes, or when someone starts it with
-#    workflow_dispatch. The bot commit updates episodes/, feed.xml, and
-#    index.html, which do not match that path filter.
-# 2. The push uses the repository GITHUB_TOKEN. Events caused by GITHUB_TOKEN
-#    do not start new workflow runs.
+# 1. A push starts this workflow only when files under scripts/ change, when
+#    tools/build_podcast.py changes, or when this workflow file changes.
+#    The bot commit updates episodes/, feed.xml, and index.html, which do not
+#    match that path filter.
+# 2. The push uses the repository GITHUB_TOKEN. Push events caused by
+#    GITHUB_TOKEN do not start new workflow runs. When this run published at
+#    least one episode and scripts still lack audio, it starts a follow-up
+#    with workflow_dispatch, which that token is allowed to send. If dispatch
+#    is refused, the 30-minute schedule continues the backlog. The schedule
+#    does no synthesis when every script already has audio.
 # 3. The bot commit message contains [skip ci].
 
 name: Build podcast
@@ -18,20 +22,30 @@ on:
     paths:
       - "scripts/**"
       - "tools/build_podcast.py"
+      - ".github/workflows/build-podcast.yml"
   workflow_dispatch:
+  schedule:
+    - cron: "*/30 * * * *"
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: podcast-feed
   cancel-in-progress: false
 
+env:
+  PYTHONUNBUFFERED: "1"
+  # One backlog can outlast a single job. Publish a few episodes, then start
+  # another run while scripts are still missing audio.
+  MAX_EPISODES_PER_RUN: "4"
+
 jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -47,28 +61,196 @@ jobs:
           cache: pip
           cache-dependency-path: tools/requirements.txt
 
-      - name: Install ffmpeg
-        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg
-
       - name: Install Python dependencies
         run: python -m pip install -r tools/requirements.txt
 
-      - name: Generate missing audio and refresh the feed
-        env:
-          PYTHONUNBUFFERED: "1"
-        run: python tools/build_podcast.py
-
-      - name: Commit and push the feed
+      - name: Check for missing audio
+        id: pending
         run: |
           set -euo pipefail
+          count="$(python tools/build_podcast.py --count-pending)"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+          echo "episodes missing audio: ${count}"
+
+      - name: Install ffmpeg
+        if: steps.pending.outputs.count != '0'
+        run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg
+
+      - name: Publish missing episodes one at a time
+        if: steps.pending.outputs.count != '0'
+        run: |
+          set -euo pipefail
+          export GIT_EDITOR=true
+          export GIT_TERMINAL_PROMPT=0
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- episodes feed.xml index.html
-          git status --short
-          if git diff --staged --quiet; then
-            echo "No feed changes to publish."
-            exit 0
+          git fetch origin main
+          git switch -C main origin/main
+
+          resolve_rebase_conflicts() {
+            local unmerged
+            unmerged="$(git diff --name-only --diff-filter=U || true)"
+            if [ -z "${unmerged}" ]; then
+              echo "rebase stopped without unmerged files"
+              git status --short
+              if git diff --cached --quiet && git diff --quiet; then
+                GIT_EDITOR=true git rebase --skip
+                return
+              fi
+              return 1
+            fi
+            while IFS= read -r path; do
+              [ -n "${path}" ] || continue
+              case "${path}" in
+                feed.xml|index.html)
+                  # During a rebase, ours is the upstream feed. It is regenerated
+                  # after the rebase, so either side is only a placeholder.
+                  git checkout --ours -- "${path}" || git checkout --theirs -- "${path}"
+                  git add -- "${path}"
+                  ;;
+                episodes/*.mp3)
+                  # theirs is the episode commit being replayed.
+                  if ! git checkout --theirs -- "${path}"; then
+                    git checkout --ours -- "${path}" || true
+                  fi
+                  git add -- "${path}"
+                  ;;
+                *)
+                  echo "refusing to resolve unexpected conflict: ${path}"
+                  git rebase --abort || true
+                  return 1
+                  ;;
+              esac
+            done <<< "${unmerged}"
+            if git diff --cached --quiet && git diff --quiet; then
+              GIT_EDITOR=true git rebase --skip
+            else
+              GIT_EDITOR=true git rebase --continue
+            fi
+          }
+
+          pull_rebase() {
+            if git pull --rebase origin main; then
+              return 0
+            fi
+            if [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; then
+              local guard=0
+              while [ -d "$(git rev-parse --git-path rebase-merge)" ] || [ -d "$(git rev-parse --git-path rebase-apply)" ]; do
+                guard=$((guard + 1))
+                if [ "${guard}" -gt 10 ]; then
+                  echo "rebase did not finish"
+                  git rebase --abort || true
+                  return 1
+                fi
+                resolve_rebase_conflicts
+              done
+              return 0
+            fi
+            echo "git pull --rebase failed"
+            return 1
+          }
+
+          publish_tree() {
+            local message="$1"
+            git add -- episodes feed.xml index.html
+            if git diff --staged --quiet; then
+              echo "No feed changes to publish."
+              return 0
+            fi
+            git commit -m "${message}"
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              pull_rebase
+              python tools/build_podcast.py --feed-only
+              if ! git diff --quiet -- feed.xml index.html episodes; then
+                git add -- episodes feed.xml index.html
+                if ! git diff --staged --quiet; then
+                  git commit -m "chore: publish podcast audio and feed [skip ci]"
+                  continue
+                fi
+              fi
+              if git push origin HEAD:main; then
+                echo "pushed ${message}"
+                return 0
+              fi
+              echo "push rejected on attempt ${attempt}; retrying"
+              sleep $((attempt * 2))
+            done
+            echo "failed to push podcast episode"
+            return 1
+          }
+
+          published=0
+          published_ids=""
+          attempts=0
+          skip=""
+          max_episodes="${MAX_EPISODES_PER_RUN}"
+          max_attempts=$((max_episodes * 3))
+
+          follow_up() {
+            if [ "${published}" -le 0 ]; then
+              return 0
+            fi
+            local pending
+            pending="$(python tools/build_podcast.py --count-pending)"
+            echo "episodes still missing audio: ${pending}"
+            if [ "${pending}" -gt 0 ]; then
+              echo "dispatching a follow-up run for the remaining ${pending}"
+              if ! gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/build-podcast.yml/dispatches" -f ref="main"; then
+                echo "workflow_dispatch was refused; the 30 minute schedule will continue the backlog"
+              fi
+            else
+              echo "backlog is clear"
+            fi
+          }
+          trap 'status=$?; follow_up || true; exit "${status}"' EXIT
+
+          while [ "${published}" -lt "${max_episodes}" ] && [ "${attempts}" -lt "${max_attempts}" ]; do
+            attempts=$((attempts + 1))
+            git pull --rebase origin main
+            log="${RUNNER_TEMP}/podcast-build-${attempts}.txt"
+            set +e
+            python tools/build_podcast.py --max-new 1 --skip "${skip}" | tee "${log}"
+            code="${PIPESTATUS[0]}"
+            set -e
+            result="$(grep '^RESULT ' "${log}" | tail -n 1 || true)"
+            echo "build exit ${code}: ${result}"
+            if [ "${code}" -ne 0 ]; then
+              echo "build script failed"
+              exit "${code}"
+            fi
+            case "${result}" in
+              "RESULT idle")
+                publish_tree "chore: publish podcast audio and feed [skip ci]"
+                break
+                ;;
+              "RESULT synthesized "*)
+                rest="${result#RESULT synthesized }"
+                id="${rest%% *}"
+                echo "publishing ${rest}"
+                publish_tree "chore: publish ${id} [skip ci]"
+                published=$((published + 1))
+                published_ids="${published_ids} ${id}"
+                ;;
+              "RESULT failed "*)
+                rest="${result#RESULT failed }"
+                id="${rest%% *}"
+                msg="${rest#"${id}"}"
+                echo "::error title=Could not synthesize ${id}::${msg# }"
+                skip="${skip:+${skip},}${id}"
+                ;;
+              *)
+                echo "unrecognized build result"
+                exit 1
+                ;;
+            esac
+          done
+
+          echo "published ${published}:${published_ids}"
+          if [ "${published}" -eq 0 ]; then
+            pending="$(python tools/build_podcast.py --count-pending)"
+            echo "episodes still missing audio: ${pending}"
+            if [ "${pending}" -gt 0 ]; then
+              exit 1
+            fi
           fi
-          git commit -m "chore: publish podcast audio and feed [skip ci]"
-          git pull --rebase origin main
-          git push origin HEAD:main
