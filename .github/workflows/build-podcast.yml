@@ -9,7 +9,7 @@
 #    GITHUB_TOKEN do not start new workflow runs. When this run published at
 #    least one episode and scripts still lack audio, it starts a follow-up
 #    with workflow_dispatch, which that token is allowed to send. If dispatch
-#    is refused, the 30-minute schedule continues the backlog. The schedule
+#    is refused, the half-hour schedule continues the backlog. The schedule
 #    does no synthesis when every script already has audio.
 # 3. The bot commit message contains [skip ci].
 
@@ -25,7 +25,12 @@ on:
       - ".github/workflows/build-podcast.yml"
   workflow_dispatch:
   schedule:
-    - cron: "*/30 * * * *"
+    # Every 30 minutes, off minute 0 and minute 30. GitHub drops scheduled
+    # runs that land on the start of the hour when Actions is under load.
+    # "*/30 * * * *" is minute 0 and 30, and it did not fire at 20:00 UTC
+    # (3:00 PM EST) on 2026-12-02, nor on the following ticks. :07 and :37
+    # stay on a 30-minute cadence and out of that window.
+    - cron: "7,37 * * * *"
 
 permissions:
   contents: write
@@ -78,6 +83,8 @@ jobs:
 
       - name: Publish missing episodes one at a time
         if: steps.pending.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           export GIT_EDITOR=true
@@ -197,7 +204,7 @@ jobs:
             if [ "${pending}" -gt 0 ]; then
               echo "dispatching a follow-up run for the remaining ${pending}"
               if ! gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/workflows/build-podcast.yml/dispatches" -f ref="main"; then
-                echo "workflow_dispatch was refused; the 30 minute schedule will continue the backlog"
+                echo "workflow_dispatch was refused; the half-hour schedule will continue the backlog"
               fi
             else
               echo "backlog is clear"

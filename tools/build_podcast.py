@@ -38,6 +38,9 @@ ARTICLE_VOICE = "en-US-AvaMultilingualNeural"
 EARNINGS_VOICE = "en-US-AndrewMultilingualNeural"
 # Stay under the speech service's per-request byte limit and split on sentences.
 MAX_CHUNK_CHARS = 2400
+# Silence after the last spoken word of a newly synthesized episode.
+# Existing published MP3s are not opened by this path, so they stay as they are.
+TRAILING_SILENCE_SECONDS = 5
 # The library receive timeout does not stop a socket the service leaves open.
 # Cancel the attempt itself, and kill the process if that cancellation does not
 # return. Run 46455366845 sat 9-64 minutes on a single "No audio was received".
@@ -553,6 +556,64 @@ def concat_mp3(parts: list[Path], dest: Path) -> None:
         tmp_out.unlink(missing_ok=True)
 
 
+def write_episode_mp3(parts: list[Path], dest: Path) -> None:
+    """Join narration parts and append trailing silence in one encode.
+
+    Only a newly synthesized episode is passed here. A playable MP3 that is
+    already published is left untouched, so this does not re-render old audio.
+    ``apad=pad_dur`` adds the silence after the speech. The feed reads duration
+    and file size from ``dest`` after this returns.
+    """
+    if not parts:
+        raise SynthesisError(f"{dest.name}: no audio to join")
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise SynthesisError("ffmpeg is required to finish an episode MP3")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = dest.with_name(f".{dest.stem}.tmp.mp3")
+    count = len(parts)
+    if count == 1:
+        filter_graph = f"[0:a]apad=pad_dur={TRAILING_SILENCE_SECONDS}[a]"
+    else:
+        labels = "".join(f"[{index}:a]" for index in range(count))
+        filter_graph = (
+            f"{labels}concat=n={count}:v=0:a=1,"
+            f"apad=pad_dur={TRAILING_SILENCE_SECONDS}[a]"
+        )
+    command = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+    for part in parts:
+        command.extend(["-i", str(part)])
+    command.extend(
+        [
+            "-filter_complex",
+            filter_graph,
+            "-map",
+            "[a]",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "48k",
+            "-ar",
+            "24000",
+            "-ac",
+            "1",
+            str(tmp_out),
+        ]
+    )
+    try:
+        try:
+            subprocess.run(command, check=True)
+        except subprocess.CalledProcessError as exc:
+            raise SynthesisError(
+                f"ffmpeg could not finish {dest.name} (exit {exc.returncode})"
+            ) from exc
+        if not audio_ok(tmp_out):
+            raise SynthesisError(f"finished audio for {dest.name} is not a playable MP3")
+        os.replace(tmp_out, dest)
+    finally:
+        tmp_out.unlink(missing_ok=True)
+
+
 async def synthesize_episode(episode: Episode) -> None:
     chunks = chunk_text(episode.body)
     if not chunks:
@@ -571,13 +632,7 @@ async def synthesize_episode(episode: Episode) -> None:
                 print(f"  chunk {index}/{len(chunks)} ({len(chunk)} characters)")
             await synthesize_chunk(chunk, part, episode.voice)
             parts.append(part)
-        if len(parts) == 1:
-            episode.audio_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_out = episode.audio_path.with_name(f".{episode.audio_path.stem}.tmp.mp3")
-            shutil.copyfile(parts[0], tmp_out)
-            os.replace(tmp_out, episode.audio_path)
-        else:
-            concat_mp3(parts, episode.audio_path)
+        write_episode_mp3(parts, episode.audio_path)
 
 
 def pending_episodes(episodes: list[Episode], skip: set[str] | None = None) -> list[Episode]:
