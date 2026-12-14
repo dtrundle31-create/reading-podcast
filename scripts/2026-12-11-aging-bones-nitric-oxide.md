@@ -1,0 +1,45 @@
+---
+title: "Scientists Discover a Way to Rebuild Aging Bones and Slow Bone Loss"
+source_url: https://www.sciencedaily.com/releases/2026/12/261209235639.htm
+site: ScienceDaily
+author: University of California - San Diego
+date: 2026-12-11
+---
+
+Scientists discover a way to rebuild aging bones and slow bone loss. From ScienceDaily, based on materials provided by the University of California San Diego, published December eleventh, 2026.
+
+The ScienceDaily story is based on a UC San Diego School of Medicine research alert released on December ninth. This episode also draws on that release as posted to EurekAlert, and on the open-access paper itself, published in the journal Bone Research under the title "Protein kinase G activation prevents osteoblast senescence and age-dependent osteoporosis."
+
+Researchers at UC San Diego say an experimental compound that releases nitric oxide rebuilt bone in very old mice, while also slowing the loss of the bone they already had. It's an early, animal-only result, but it's interesting for two reasons. Most osteoporosis drugs only do one of those two jobs. And the work suggests that some aging cells, long thought to be permanently worn out, might be coaxed back toward normal.
+
+Start with the problem. In the paper, the team writes that osteoporosis affects more than five percent of men and more than twenty-five percent of women over sixty-five, and that it raises the risk of fractures, disability, and death. They add bluntly that current therapies have major limitations.
+
+Your skeleton is constantly being renovated. Cells called osteoblasts lay down new bone, and cells called osteoclasts clear away old bone. When you're young, the two stay roughly in balance. With age, the builders fall behind the demolition crew. In the university's words, osteoporosis occurs when the body loses more bone than it replaces, leaving bones weaker and more prone to break. Most available treatments work by slowing the breakdown of bone. Fewer are designed to stimulate bone formation, and the release notes that existing bone-building therapies have serious limitations.
+
+The compound at the center of this study is called nitrosyl-cobinamide, which the researchers shorten to N O C b i. It does two things at once. It releases nitric oxide, a signaling molecule that switches on an enzyme inside bone-forming cells called protein kinase G. And its cobinamide backbone acts as an antioxidant, mopping up the reactive oxygen molecules that pile up and do damage as cells age. The authors describe it as seemingly uniquely suited to restoring that nitric oxide signaling in old bone. They also note it's stable, can be given several ways, including by mouth, and that they found no evidence of toxicity in the old mice.
+
+Here's how the main experiment worked. The team got male and female mice from the National Institute on Aging at twenty-two months old. That's roughly the equivalent of a seventy-year-old person. For three months, the mice received daily injections, six days a week, of either the compound or a placebo solution.
+
+The results, as UC San Diego summarized them: after three months, male mice receiving the compound had more than fifty percent more spongy bone in their thigh bones than untreated mice. Spongy bone is the honeycomb-like interior that gives bone much of its resilience. The treated mice also showed improvements in the dense outer shell of the bone. And when the researchers took the bones out and tested them mechanically, the treated bones were stronger.
+
+The paper puts a number on that strength. The authors write that the compound increased the load the thigh bone could carry before breaking by almost fifty percent. They compare that, with the caveat that direct comparisons aren't really possible, to roughly ten percent in an earlier study of a two-drug combination designed to kill off aging cells in mice of the same age, sex, and strain.
+
+Alongside the drug experiment, the team ran a genetic version of the same idea. They used mice engineered so that their bone-building cells carry a permanently switched-on form of protein kinase G. Those mice were also protected. At twenty-two months, they had more bone than their normal littermates, and the females in particular were essentially shielded from bone loss between twelve and twenty-two months of age. The genetic mice didn't lose their bone-building cells with age, and they didn't pile up extra bone-dissolving cells the way normal mice did. That matters because it points to the pathway itself, and not just some quirk of the compound, as the thing doing the work.
+
+Now for the part that may matter beyond bones. Inside the treated mice, markers of oxidative stress were lower, and so were signs of DNA damage and cellular aging. To dig into that, the team took bone-forming cells out of old mice and treated them in a dish. The release says that after just three to five days, the treatment reduced several signs of cellular aging, including DNA damage and changes associated with what's called cellular senescence.
+
+Senescence is a state in which old or damaged cells stop doing their jobs but don't die. They linger, and they release inflammatory signals that can harm their neighbors. In bone, the paper notes, some of those signals actually encourage the cells that dissolve bone. UC San Diego points out that senescence has generally been considered irreversible and permanent, which is why some current approaches to age-related disease aim to simply eliminate those cells, using what are called senolytic drugs.
+
+The researchers are proposing something different. In the paper's conclusion, they write that, although cellular senescence has generally been considered irreversible, the compound reduced oxidative stress, DNA damage, and other senescence markers in osteoblasts from old mice after treatment for three days. That suggests, in their words, that reversal of oxidative stress-induced DNA damage may be sufficient to reverse cell senescence. In the dish, the compound also cut the excess reactive oxygen made by old cells' mitochondria almost down to the level seen in cells from young mice. And it boosted bone-building genes back to values found in young cells. Instead of killing aging cells, the authors describe this as a senescence modulator, an alternative strategy that might prevent senescence and its harmful effects on neighboring cells.
+
+They're also careful about what they can't claim. In a section on study limitations, the authors say that because they don't have before-and-after measurements in the same mice, they can't determine whether the compound actually reverses senescence inside a living animal, as the dish experiments suggest. What they can conclude, they write, is that it prevents the loss of bone cells to death and senescence in aging mice. They also didn't test the compound on human bone cells.
+
+That brings us to the big caveat, which the university states plainly. The findings have not yet been tested in people, and more studies are needed to determine whether the approach could be useful for treating osteoporosis in humans.
+
+So what's next? According to the release, the next step is to see whether drugs that activate this same pathway, some of which are already approved to treat other diseases, can produce similar bone-protective effects in older people with osteoporosis. The paper is more specific. It notes that several drugs that stimulate the enzyme upstream of protein kinase G are already approved by the Food and Drug Administration for cardiovascular disease, and the authors say they merit testing in age-related osteoporosis. That's a potentially faster route than bringing a brand-new compound through years of trials.
+
+The paper also offers a reality check on nitric oxide drugs. Older nitrate medications, like those used for chest pain, have been linked in population studies to lower fracture risk. But two randomized controlled trials found no effect of nitrates on bone loss after menopause. The authors argue those older drugs are hampered because the body builds tolerance to them and because they can create oxidative stress themselves. That's exactly the weakness the antioxidant backbone of this new compound is meant to avoid.
+
+The study was led by senior author Doctor Renate Pilz, with first authors Doctor Hema Kalyanaraman and Doctor Shyamsundar Pal China, all from the Department of Medicine at UC San Diego School of Medicine. Doctor Gerry Boss, whose lab has long worked on cobinamide compounds, is also a co-author. According to the paper, the work was supported by a National Institutes of Health grant to Doctor Pilz, and the authors declare no competing interests.
+
+The bottom line: in very old mice, one compound both rebuilt bone and slowed its breakdown, made bones substantially stronger, and appeared to turn back the clock on aging bone cells. It's a long way from a mouse to a pharmacy shelf. But if those already-approved heart drugs pan out, the path to a test in people could be shorter than usual.
